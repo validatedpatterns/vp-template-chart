@@ -1,17 +1,9 @@
 # https://hub.docker.com/r/helmunittest/helm-unittest/tags/
 HELM_UNITTEST_REPO ?= docker.io/helmunittest/helm-unittest
-HELM_UNITTEST_IMAGE ?= $(HELM_UNITTEST_REPO):4.2.0-1.1.1
+HELM_UNITTEST_HELM3 ?= $(HELM_UNITTEST_REPO):3.21.0-1.0.3
+HELM_UNITTEST_HELM4 ?= $(HELM_UNITTEST_REPO):4.3.2-1.3.0
+HELM_UNITTEST_LATEST ?= $(HELM_UNITTEST_REPO):latest
 HELM_DOCS_IMAGE ?= docker.io/jnorwood/helm-docs:latest
-
-# Resolve the tag with the latest helm version for a given major version,
-# breaking ties on plugin version. Requires skopeo and jq.
-define find_latest_tag
-$(shell skopeo list-tags docker://$(HELM_UNITTEST_REPO) | \
-  jq -r '.Tags[]' | \
-  grep -E '^$(1)\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+$$' | \
-  awk -F'[-.]' '{printf "%03d%03d%03d %03d%03d%03d %s\n", $$1,$$2,$$3, $$4,$$5,$$6, $$0}' | \
-  sort | tail -1 | awk '{print $$3}')
-endef
 
 PWD=$(shell pwd)
 MYNAME=$(shell id -n -u)
@@ -30,14 +22,10 @@ helm-lint: ## Runs helm lint against the chart
 	helm lint .
 
 .PHONY: helm-unittest
-helm-unittest: ## Runs the helm unit tests with a single image
-	podman run $(PODMAN_ARGS) -v $(PWD):/apps:rw $(HELM_UNITTEST_IMAGE) .
-
-.PHONY: helm-unittest-all
-helm-unittest-all: ## Runs the helm unit tests against helm-3, helm-4 and latest
-	@for tag in $(call find_latest_tag,3) $(call find_latest_tag,4) latest; do \
-		echo "=== Testing with $(HELM_UNITTEST_REPO):$${tag} ==="; \
-		podman run $(PODMAN_ARGS) -v $(PWD):/apps:rw $(HELM_UNITTEST_REPO):$${tag} . ; \
+helm-unittest: ## Runs the helm unit tests against helm-3, helm-4 and latest
+	@for image in $(HELM_UNITTEST_HELM3) $(HELM_UNITTEST_HELM4) $(HELM_UNITTEST_LATEST); do \
+		echo "=== Testing with $${image} ==="; \
+		podman run $(PODMAN_ARGS) -v $(PWD):/apps:rw $${image} . ; \
 	done
 
 .PHONY: helm-docs
@@ -49,7 +37,7 @@ helm-docs: ## Generates README.md from values.yaml
 	podman run $(PODMAN_ARGS) -v $(PWD):/helm-docs:rw $(HELM_DOCS_IMAGE)
 
 .PHONY: test
-test: helm-lint helm-unittest-all ## Runs helm lint and unit tests
+test: helm-lint helm-unittest ## Runs helm lint and unit tests
 
 .PHONY: super-linter
 super-linter: ## Runs super linter locally
