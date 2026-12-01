@@ -12,16 +12,76 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Run helm lint over the chart
+  resolve-tags:
+    name: Resolve container tags
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - name: Determine latest container images
+        id: resolve
+        run: |
+          set -euo pipefail
 
+          TAGS=$(skopeo list-tags docker://docker.io/helmunittest/helm-unittest | \
+            jq -r '.Tags[]' | \
+            grep -E '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+$')
+
+          # For a given helm major version, find the tag with the highest
+          # helm version (primary) and highest plugin version (tiebreaker).
+          # Uses zero-padded version components for lexical sorting.
+          find_latest() {
+            local major=$1
+            echo "$TAGS" | grep "^${major}\." | \
+              awk -F'[-.]' '{printf "%03d%03d%03d %03d%03d%03d %s\n", $1,$2,$3, $4,$5,$6, $0}' | \
+              sort | tail -1 | awk '{print $3}'
+          }
+
+          HELM3_TAG=$(find_latest 3)
+          HELM4_TAG=$(find_latest 4)
+
+          if [[ -z "${HELM3_TAG}" ]]; then
+            echo "::error::No helm-3 tags found"
+            exit 1
+          fi
+          if [[ -z "${HELM4_TAG}" ]]; then
+            echo "::error::No helm-4 tags found"
+            exit 1
+          fi
+
+          echo "Resolved tags:"
+          echo "  Helm 3: ${HELM3_TAG}"
+          echo "  Helm 4: ${HELM4_TAG}"
+          echo "  Latest: latest"
+
+          IMAGE="docker.io/helmunittest/helm-unittest"
+          MATRIX=$(jq -n -c \
+            --arg h3 "${IMAGE}:${HELM3_TAG}" \
+            --arg h4 "${IMAGE}:${HELM4_TAG}" \
+            --arg latest "${IMAGE}:latest" \
+            '{"include": [
+              {"container": $h3, "name": "helm3"},
+              {"container": $h4, "name": "helm4"},
+              {"container": $latest, "name": "latest"}
+            ]}')
+
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+
+  helm-unittest:
+    name: Helm unittest (${{ matrix.name }})
+    needs: resolve-tags
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.resolve-tags.outputs.matrix) }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Run make helmlint
+      - name: Run helm unittest
+        env:
+          HELM_UNITTEST_IMAGE: ${{ matrix.container }}
         run: |
           make helm-unittest
